@@ -1,4 +1,5 @@
 using System;
+using System.Threading;
 using Cysharp.Threading.Tasks;
 using Nox.CCK.AssetBundles;
 using Nox.CCK.Mods.Cores;
@@ -19,12 +20,13 @@ namespace Nox.AssetBundles.Runtime {
 				GlobalAssetBundleManager.manager = null;
 			manager?.Dispose();
 		}
-		
-		public UniTask<IAsset> LoadFileAsync(string path, string by, IProgress<float> progress = null)
-			=> manager.LoadFileAsync(path, by, progress);
 
-		public IAsset LoadFile(string path, string by)
-			=> manager.LoadFile(path, by);
+		public UniTask<IAsset> LoadFileAsync(
+			string path,
+			string by,
+			IProgress<float> progress = null,
+			CancellationToken cancellationToken = default
+		) => manager.LoadFileAsync(path, by, progress, cancellationToken);
 
 		public void DetachFile(string path, string by)
 			=> manager.DetachFile(path, by);

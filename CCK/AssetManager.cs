@@ -2,10 +2,17 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using Cysharp.Threading.Tasks;
 using Nox.AssetBundles;
 using UnityEngine;
 using Logger = Nox.CCK.Utils.Logger;
+
+
+#if UNITY_EDITOR
+using UnityEditor.Callbacks;
+using UnityEditor;
+#endif
 
 namespace Nox.CCK.AssetBundles {
 	public class AssetManager : IAssetManager, IDisposable {
@@ -49,25 +56,22 @@ namespace Nox.CCK.AssetBundles {
 		}
 
 		/// <summary>
-		/// Opens a bundle for reading, synchronously, on the calling thread.
+		/// Opens a bundle on Unity's loading thread: the archive is read off the main thread, so opening a
+		/// large bundle no longer freezes the frame that asked for it.
 		/// </summary>
-		/// <remarks>
-		/// <see cref="AssetBundle.LoadFromFileAsync"/> reads the archive on Unity's own loading thread, and
-		/// when that read fails the error is raised off the main thread: Unity cannot even display its
-		/// "file is corrupted" dialog and terminates the whole process (return code 0, no crash report).
-		/// The asynchronous read only buys a progress value, while making the failure unrecoverable — a
-		/// direct open returns a plain <c>null</c> that callers handle (the avatar and world loaders fall
-		/// back to their error asset).
-		/// </remarks>
-		private static AssetBundle OpenBundle(string path) {
+		private static async UniTask<AssetBundle> OpenBundleAsync(string path, CancellationToken token) {
 			if (!File.Exists(path))
 				throw new FileNotFoundException($"AssetBundle not found: {path}", path);
 
-			var bundle = AssetBundle.LoadFromFile(path);
+			var request = AssetBundle.LoadFromFileAsync(path);
+
+			while (!request.isDone)
+				await UniTask.Yield(PlayerLoopTiming.Update, token);
+
+			var bundle = request.assetBundle;
 			if (bundle)
 				return bundle;
 
-			// Fallback: bundle may already be in Unity's memory (loaded externally or by a parallel session)
 			var file = Path.GetFileName(path);
 			bundle = AssetBundle.GetAllLoadedAssetBundles()
 				.FirstOrDefault(b => b.name == file
@@ -80,17 +84,12 @@ namespace Nox.CCK.AssetBundles {
 			return bundle;
 		}
 
-#if UNITY_EDITOR
-		/// <summary>
-		/// A player build unloads every <see cref="AssetBundle"/> the editor had loaded, so nothing cached
-		/// here is still readable afterwards.
-		/// </summary>
-		[UnityEditor.Callbacks.PostProcessBuild]
-		private static void OnPlayerBuilt(UnityEditor.BuildTarget target, string path)
-			=> GlobalAssetBundleManager.Reset();
-#endif
-
-		public async UniTask<IAsset> LoadFileAsync(string path, string by, IProgress<float> progress = null) {
+		public async UniTask<IAsset> LoadFileAsync(
+			string path,
+			string by,
+			IProgress<float> progress = null,
+			CancellationToken cancellationToken = default
+		) {
 			var n = PathToName(path);
 
 			var asset = Find(n);
@@ -99,9 +98,8 @@ namespace Nox.CCK.AssetBundles {
 				return asset;
 			}
 
-			// If a concurrent load for the same path is in progress, wait for it
 			if (_pendingLoads.TryGetValue(n, out var pending)) {
-				var result = await pending.Task;
+				var result = await pending.Task.AttachExternalCancellation(cancellationToken);
 				result.AddUsedBy(by);
 				return result;
 			}
@@ -111,9 +109,9 @@ namespace Nox.CCK.AssetBundles {
 
 			try {
 				progress?.Report(0f);
-				await UniTask.Yield();
+				await UniTask.Yield(PlayerLoopTiming.Update, cancellationToken);
 
-				var bundle = OpenBundle(path);
+				var bundle = await OpenBundleAsync(path, cancellationToken);
 				if (!bundle)
 					throw new Exception($"Failed to load AssetBundle from path: {path}");
 
@@ -132,25 +130,15 @@ namespace Nox.CCK.AssetBundles {
 			}
 		}
 
-		public IAsset LoadFile(string path, string by) {
-			var n = PathToName(path);
-
-			var asset = Find(n);
-			if (asset != null) {
-				asset.AddUsedBy(by);
-				return asset;
-			}
-
-			var bundle = OpenBundle(path);
-			if (!bundle)
-				throw new Exception($"Failed to load AssetBundle from path: {path}");
-
-			asset = new Asset(bundle, n);
-			asset.AddUsedBy(by);
-
-			Assets.Add(asset);
-			return asset;
-		}
+#if UNITY_EDITOR
+		/// <summary>
+		/// A player build unloads every <see cref="AssetBundle"/> the editor had loaded, so nothing cached
+		/// here is still readable afterwards.
+		/// </summary>
+		[PostProcessBuild]
+		private static void OnPlayerBuilt(BuildTarget target, string path)
+			=> GlobalAssetBundleManager.Reset();
+#endif
 
 		public void DetachFile(string path, string by) {
 			var n = PathToName(path);

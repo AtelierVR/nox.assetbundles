@@ -1,4 +1,5 @@
 using System;
+using System.Threading;
 using Cysharp.Threading.Tasks;
 using UnityEngine;
 
@@ -14,16 +15,14 @@ namespace Nox.AssetBundles {
 		/// <param name="path"></param>
 		/// <param name="by"></param>
 		/// <param name="progress"></param>
+		/// <param name="cancellationToken">Stops the read of the bundle.</param>
 		/// <returns></returns>
-		public UniTask<IAsset> LoadFileAsync(string path, string by, IProgress<float> progress = null);
-
-		/// <summary>
-		/// Synchronously loads an asset from the specified path.
-		/// </summary>
-		/// <param name="path"></param>
-		/// <param name="by"></param>
-		/// <returns></returns>
-		public IAsset LoadFile(string path, string by);
+		public UniTask<IAsset> LoadFileAsync(
+			string path,
+			string by,
+			IProgress<float> progress = null,
+			CancellationToken cancellationToken = default
+		);
 
 		/// <summary>
 		/// Unloads the asset at the specified path.
